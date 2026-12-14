@@ -44,6 +44,16 @@ import { createThreeStage, type ThreeStageHandle } from './woofle/threeStage';
 
 const STORM_SPECS = createStormPieces(20);
 const CART_STORAGE_KEY = 'woofle_cart_v1';
+const INTRO_SEEN_KEY = 'woofle_intro_seen_v1';
+
+function hasSeenIntroInSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(INTRO_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 type CartItem =
   | {
@@ -176,10 +186,16 @@ export default function App() {
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('autostart') === '1',
     [],
   );
+  const skipIntroOnMount = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const forceIntro = new URLSearchParams(window.location.search).get('intro') === '1';
+    if (forceIntro) return false;
+    return reducedMotion || autostart || hasSeenIntroInSession();
+  }, [autostart, reducedMotion]);
 
   // React UI states
   const [introPhase, setIntroPhase] = useState<'video' | 'logo' | 'done'>(
-    reducedMotion || autostart ? 'done' : 'video',
+    skipIntroOnMount ? 'done' : 'video',
   );
   const [activeRecipe, setActiveRecipe] = useState<number>(INITIAL_RECIPE_INDEX);
   const [autoplay, setAutoplay] = useState<boolean>(!reducedMotion);
@@ -205,6 +221,7 @@ export default function App() {
 
   // DOM refs
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cleanupIntroRef = useRef<(() => void) | null>(null);
   const navPillRef = useRef<HTMLDivElement | null>(null);
   const navHiRef = useRef<HTMLDivElement | null>(null);
   const navLinkRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
@@ -241,8 +258,8 @@ export default function App() {
   // Mutable animation engine state (zero 60Hz React setState)
   const engineRef = useRef({
     stage: null as ThreeStageHandle | null,
-    entered: reducedMotion || autostart,
-    pos: reducedMotion || autostart ? INITIAL_RECIPE_INDEX : -2.6,
+    entered: skipIntroOnMount,
+    pos: skipIntroOnMount ? INITIAL_RECIPE_INDEX : -2.6,
     target: INITIAL_RECIPE_INDEX,
     activeRecipeId: INITIAL_RECIPE_INDEX,
     autoplay: !reducedMotion,
@@ -435,17 +452,26 @@ export default function App() {
   );
 
   const enterHero = useCallback(() => {
-    const eng = engineRef.current;
-    if (eng.entered) return;
-    eng.entered = true;
+    cleanupIntroRef.current?.();
+    cleanupIntroRef.current = null;
     setIntroPhase('done');
     document.body.classList.remove('locked');
     document.documentElement.classList.add('entered');
 
+    try {
+      window.sessionStorage.setItem(INTRO_SEEN_KEY, '1');
+    } catch {
+      // Ignore storage errors in private browsing
+    }
+
+    const eng = engineRef.current;
+    if (eng.entered) return;
+    eng.entered = true;
+
     const now = performance.now();
     eng.lastInteraction = now;
 
-    if (reducedMotion || autostart) {
+    if (skipIntroOnMount) {
       eng.pos = INITIAL_RECIPE_INDEX;
       eng.target = INITIAL_RECIPE_INDEX;
       eng.slideActive = false;
@@ -461,11 +487,11 @@ export default function App() {
 
     if (eng.bitsCleanup) eng.bitsCleanup();
     eng.bitsCleanup = startHeroBitsDrift(heroBitRefs.current, reducedMotion);
-  }, [autostart, reducedMotion]);
+  }, [reducedMotion, skipIntroOnMount]);
 
   // Intro playback choreography (runs once on mount)
   useEffect(() => {
-    if (reducedMotion || autostart || engineRef.current.entered) {
+    if (skipIntroOnMount || engineRef.current.entered) {
       document.documentElement.classList.add('entered');
       document.body.classList.remove('locked');
       if (!engineRef.current.bitsCleanup) {
@@ -481,14 +507,32 @@ export default function App() {
     let playbackStarted = false;
     let logoTimer = 0;
 
+    const cleanup = () => {
+      entered = true;
+      window.clearTimeout(startGuard);
+      window.clearTimeout(failsafe);
+      if (logoTimer) {
+        window.clearTimeout(logoTimer);
+        logoTimer = 0;
+      }
+      if (vid) {
+        vid.pause();
+        vid.removeEventListener('canplay', onCanPlay);
+        vid.removeEventListener('timeupdate', onTimeUpdate);
+        vid.removeEventListener('ended', onEnded);
+        vid.removeEventListener('error', onError);
+      }
+      document.body.classList.remove('locked');
+    };
+
     const doEnter = () => {
-      if (entered) return;
+      if (entered || engineRef.current.entered) return;
       entered = true;
       enterHero();
     };
 
     const showLogoStamp = () => {
-      if (logoShown || entered) return;
+      if (logoShown || entered || engineRef.current.entered) return;
       logoShown = true;
       if (vid) vid.pause();
       setIntroPhase('logo');
@@ -498,7 +542,7 @@ export default function App() {
     };
 
     const startVideo = () => {
-      if (!vid || logoShown || entered) return;
+      if (!vid || logoShown || entered || engineRef.current.entered) return;
       try {
         vid.currentTime = 0.55;
       } catch {
@@ -544,19 +588,14 @@ export default function App() {
       doEnter();
     }, 9000);
 
+    cleanupIntroRef.current = cleanup;
     return () => {
-      window.clearTimeout(startGuard);
-      window.clearTimeout(failsafe);
-      if (logoTimer) window.clearTimeout(logoTimer);
-      if (vid) {
-        vid.removeEventListener('canplay', onCanPlay);
-        vid.removeEventListener('timeupdate', onTimeUpdate);
-        vid.removeEventListener('ended', onEnded);
-        vid.removeEventListener('error', onError);
+      cleanup();
+      if (cleanupIntroRef.current === cleanup) {
+        cleanupIntroRef.current = null;
       }
-      document.body.classList.remove('locked');
     };
-  }, [autostart, enterHero, reducedMotion]);
+  }, [enterHero, reducedMotion, skipIntroOnMount]);
 
   // Initial hero title markup & dynamic font sizing on mount + font load + resize
   useEffect(() => {
@@ -1546,32 +1585,33 @@ export default function App() {
   return (
     <>
       {/* INTRO OVERLAY (z: 100) */}
-      <div
-        id="intro"
-        className={introPhase === 'logo' ? 'logo-phase' : introPhase === 'done' ? 'done' : ''}
-        aria-hidden={introPhase === 'done'}
-      >
-        <video
-          ref={videoRef}
-          src={INTRO_VIDEO_URL}
-          muted
-          playsInline
-          preload="auto"
-        />
-        <button
-          type="button"
-          className="skip-pill"
-          onClick={enterHero}
+      {introPhase !== 'done' && (
+        <div
+          id="intro"
+          className={introPhase === 'logo' ? 'logo-phase' : ''}
         >
-          Skip intro
-        </button>
-        <div className="intro-stamp" aria-hidden="true">
-          <div className="intro-mark">
-            <PawMarkSvg />
+          <video
+            ref={videoRef}
+            src={INTRO_VIDEO_URL}
+            muted
+            playsInline
+            preload="auto"
+          />
+          <button
+            type="button"
+            className="skip-pill"
+            onClick={enterHero}
+          >
+            Skip intro
+          </button>
+          <div className="intro-stamp" aria-hidden="true">
+            <div className="intro-mark">
+              <PawMarkSvg />
+            </div>
+            <span className="intro-wordmark">WOOFLE</span>
           </div>
-          <span className="intro-wordmark">WOOFLE</span>
         </div>
-      </div>
+      )}
 
       {/* FIXED NAV (z: 50) */}
       <nav
