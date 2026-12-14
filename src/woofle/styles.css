@@ -62,7 +62,7 @@ html {
 body {
   margin: 0;
   padding: 0;
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif;
   background: var(--cream);
   color: var(--ink);
   overflow-x: hidden;
@@ -108,14 +108,14 @@ a,
 }
 
 .disp {
-  font-family: 'Archivo Black', sans-serif;
+  font-family: 'Archivo Black', 'Inter', system-ui, 'Segoe UI', 'Noto Sans', sans-serif;
   text-transform: uppercase;
   letter-spacing: -0.01em;
   line-height: 0.92;
 }
 
 .mono {
-  font-family: 'DM Mono', monospace;
+  font-family: 'DM Mono', ui-monospace, 'Segoe UI', 'Noto Sans', monospace;
 }
 
 .spr {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BIT_BOXES,
   BIT_PAD,
+  FREE_SHIPPING_THRESHOLD,
   HERO_BITS,
   INITIAL_RECIPE_INDEX,
   INSIDE_STEPS,
@@ -91,7 +92,11 @@ function loadSavedCart(): CartItem[] {
 }
 
 function formatMoney(amount: number): string {
-  return `$${amount.toFixed(2)}`;
+  const isWhole = Math.abs(amount - Math.round(amount)) < 0.001;
+  const formatted = isWhole
+    ? Math.round(amount).toLocaleString('en-IN')
+    : amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `₹${formatted}`;
 }
 
 function getStep4Headline(recipeName: string): { text: string; compact: boolean } {
@@ -1915,7 +1920,7 @@ export default function App() {
               </span>
             </span>
             <span className="line-mask">
-              <span className="line-inner">SAVE $1.49</span>
+              <span className="line-inner">SAVE {formatMoney(THREE_PACK_SAVINGS)}</span>
             </span>
           </h2>
 
@@ -2016,7 +2021,7 @@ export default function App() {
             ) : (
               <>
                 <span>Add 3-pack to cart</span>
-                <span className="buy-price">$7.48</span>
+                <span className="buy-price">{formatMoney(THREE_PACK_PRICE)}</span>
               </>
             )}
           </button>
@@ -2118,9 +2123,9 @@ export default function App() {
               <div className="cart-body">
                 <div className="cart-toolbar">
                   <span className="cart-shipping-note mono">
-                    {cartSubtotal >= 15
+                    {cartSubtotal >= FREE_SHIPPING_THRESHOLD
                       ? 'Free treats shipping unlocked'
-                      : `Add ${formatMoney(15 - cartSubtotal)} more for free shipping`}
+                      : `Add ${formatMoney(FREE_SHIPPING_THRESHOLD - cartSubtotal)} more for free shipping`}
                   </span>
                   <button
                     type="button"
