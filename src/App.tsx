@@ -46,12 +46,29 @@ const STORM_SPECS = createStormPieces(20);
 const CART_STORAGE_KEY = 'woofle_cart_v1';
 const INTRO_SEEN_KEY = 'woofle_intro_seen_v1';
 
-function hasSeenIntroInSession(): boolean {
+function hasSeenIntro(): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    return window.sessionStorage.getItem(INTRO_SEEN_KEY) === '1';
+    return (
+      window.localStorage.getItem(INTRO_SEEN_KEY) === '1' ||
+      window.sessionStorage.getItem(INTRO_SEEN_KEY) === '1'
+    );
   } catch {
     return false;
+  }
+}
+
+function markIntroSeen(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(INTRO_SEEN_KEY, '1');
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+  try {
+    window.sessionStorage.setItem(INTRO_SEEN_KEY, '1');
+  } catch {
+    // Ignore storage errors in private browsing
   }
 }
 
@@ -190,7 +207,7 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     const forceIntro = new URLSearchParams(window.location.search).get('intro') === '1';
     if (forceIntro) return false;
-    return reducedMotion || autostart || hasSeenIntroInSession();
+    return reducedMotion || autostart || hasSeenIntro();
   }, [autostart, reducedMotion]);
 
   // React UI states
@@ -457,12 +474,7 @@ export default function App() {
     setIntroPhase('done');
     document.body.classList.remove('locked');
     document.documentElement.classList.add('entered');
-
-    try {
-      window.sessionStorage.setItem(INTRO_SEEN_KEY, '1');
-    } catch {
-      // Ignore storage errors in private browsing
-    }
+    markIntroSeen();
 
     const eng = engineRef.current;
     if (eng.entered) return;
@@ -516,11 +528,13 @@ export default function App() {
         logoTimer = 0;
       }
       if (vid) {
-        vid.pause();
         vid.removeEventListener('canplay', onCanPlay);
         vid.removeEventListener('timeupdate', onTimeUpdate);
         vid.removeEventListener('ended', onEnded);
         vid.removeEventListener('error', onError);
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
       }
       document.body.classList.remove('locked');
     };
