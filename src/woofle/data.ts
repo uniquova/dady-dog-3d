@@ -42,6 +42,10 @@ export const PACK_SHAPE: PackShape = {
 
 export const INITIAL_RECIPE_INDEX = 1; // Blueberry Oat
 
+export const SINGLE_POUCH_PRICE = 2.99;
+export const THREE_PACK_PRICE = 7.48;
+export const THREE_PACK_SAVINGS = 1.49;
+
 export const RECIPES: readonly Recipe[] = [
   {
     id: 0,

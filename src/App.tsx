@@ -10,6 +10,9 @@ import {
   PACK_PAD,
   PAW_SVG_PATH,
   RECIPES,
+  SINGLE_POUCH_PRICE,
+  THREE_PACK_PRICE,
+  THREE_PACK_SAVINGS,
 } from './woofle/data';
 import {
   clamp,
@@ -39,6 +42,57 @@ import {
 import { createThreeStage, type ThreeStageHandle } from './woofle/threeStage';
 
 const STORM_SPECS = createStormPieces(20);
+const CART_STORAGE_KEY = 'woofle_cart_v1';
+
+type CartItem =
+  | {
+      key: string;
+      kind: 'single';
+      recipeId: number;
+      qty: number;
+    }
+  | {
+      key: string;
+      kind: 'bundle';
+      recipeIds: [number, number, number];
+      qty: number;
+    };
+
+function loadSavedCart(): CartItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: CartItem[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const qty = Number(item.qty);
+      if (!Number.isInteger(qty) || qty < 1) continue;
+      if (item.kind === 'single') {
+        const rid = Number(item.recipeId);
+        if (Number.isInteger(rid) && rid >= 0 && rid < RECIPES.length) {
+          valid.push({ key: `single-${rid}`, kind: 'single', recipeId: rid, qty });
+        }
+      } else if (item.kind === 'bundle' && Array.isArray(item.recipeIds) && item.recipeIds.length === 3) {
+        const ids: number[] = item.recipeIds.map(Number);
+        if (ids.every((rid: number) => Number.isInteger(rid) && rid >= 0 && rid < RECIPES.length)) {
+          const tuple = [ids[0], ids[1], ids[2]] as [number, number, number];
+          const sortedKey = [...tuple].sort((a, b) => a - b).join('-');
+          valid.push({ key: `bundle-${sortedKey}`, kind: 'bundle', recipeIds: tuple, qty });
+        }
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function formatMoney(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
 
 function getStep4Headline(recipeName: string): { text: string; compact: boolean } {
   const rawWords = recipeName.toUpperCase().split(/\s+/);
@@ -129,7 +183,9 @@ export default function App() {
   const [navMode, setNavMode] = useState<'default' | 'light' | 'dark'>('default');
   const [navScrolled, setNavScrolled] = useState<boolean>(false);
   const [activeCardDot, setActiveCardDot] = useState<number>(INITIAL_RECIPE_INDEX);
-  const [cartCount, setCartCount] = useState<number>(0);
+  const [cartItems, setCartItems] = useState<CartItem[]>(loadSavedCart);
+  const [cartOpen, setCartOpen] = useState<boolean>(false);
+  const [checkoutOrder, setCheckoutOrder] = useState<string | null>(null);
   const [badgeAnim, setBadgeAnim] = useState<'none' | 'pop' | 'bounce'>('none');
   const [basketBump, setBasketBump] = useState<boolean>(false);
   const [shopInView, setShopInView] = useState<boolean>(false);
@@ -148,6 +204,7 @@ export default function App() {
   const navHiRef = useRef<HTMLDivElement | null>(null);
   const navLinkRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
   const basketRef = useRef<HTMLButtonElement | null>(null);
+  const cartCloseRef = useRef<HTMLButtonElement | null>(null);
 
   const heroRef = useRef<HTMLElement | null>(null);
   const revealRef = useRef<HTMLDivElement | null>(null);
@@ -613,7 +670,11 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       engineRef.current.smoothActive = false;
-      if (!engineRef.current.entered) return;
+      if (e.key === 'Escape' && document.body.classList.contains('cart-open')) {
+        setCartOpen(false);
+        return;
+      }
+      if (!engineRef.current.entered || document.body.classList.contains('cart-open')) return;
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
       const hEl = heroRef.current;
       if (!hEl) return;
@@ -637,7 +698,8 @@ export default function App() {
         e.ctrlKey ||
         Math.abs(e.deltaX) > Math.abs(e.deltaY) ||
         isCoarse() ||
-        document.body.classList.contains('locked')
+        document.body.classList.contains('locked') ||
+        document.body.classList.contains('cart-open')
       ) {
         return;
       }
@@ -1218,19 +1280,113 @@ export default function App() {
     [reducedMotion],
   );
 
+  // Cart persistence + modal scroll lock
+  const cartCount = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.qty, 0),
+    [cartItems],
+  );
+  const cartSubtotal = useMemo(
+    () =>
+      cartItems.reduce(
+        (sum, item) => sum + item.qty * (item.kind === 'single' ? SINGLE_POUCH_PRICE : THREE_PACK_PRICE),
+        0,
+      ),
+    [cartItems],
+  );
+  const cartSavings = useMemo(
+    () =>
+      cartItems.reduce(
+        (sum, item) => sum + (item.kind === 'bundle' ? item.qty * THREE_PACK_SAVINGS : 0),
+        0,
+      ),
+    [cartItems],
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems));
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+  }, [cartItems]);
+
+  useEffect(() => {
+    document.body.classList.toggle('cart-open', cartOpen);
+    if (cartOpen) {
+      engineRef.current.smoothActive = false;
+      const raf = requestAnimationFrame(() => cartCloseRef.current?.focus());
+      return () => {
+        cancelAnimationFrame(raf);
+        document.body.classList.remove('cart-open');
+      };
+    }
+    return () => {
+      document.body.classList.remove('cart-open');
+    };
+  }, [cartOpen]);
+
   // Cart helpers
   const bumpBasket = useCallback(() => {
     setBasketBump(false);
     requestAnimationFrame(() => setBasketBump(true));
   }, []);
 
-  const incrementCart = useCallback((delta = 1) => {
-    setCartCount((prev) => {
-      const next = prev + delta;
-      setBadgeAnim(prev === 0 ? 'pop' : 'bounce');
-      return next;
+  const addSingleToCart = useCallback((recipeId: number) => {
+    setCheckoutOrder(null);
+    setCartItems((prev) => {
+      const prevTotal = prev.reduce((sum, it) => sum + it.qty, 0);
+      setBadgeAnim(prevTotal === 0 ? 'pop' : 'bounce');
+      const key = `single-${recipeId}`;
+      const existing = prev.find((it) => it.key === key);
+      if (existing) {
+        return prev.map((it) => (it.key === key ? { ...it, qty: it.qty + 1 } : it));
+      }
+      return [...prev, { key, kind: 'single', recipeId, qty: 1 }];
     });
   }, []);
+
+  const addBundleToCart = useCallback((recipeIds: [number, number, number]) => {
+    setCheckoutOrder(null);
+    const sortedKey = [...recipeIds].sort((a, b) => a - b).join('-');
+    const key = `bundle-${sortedKey}`;
+    setCartItems((prev) => {
+      const prevTotal = prev.reduce((sum, it) => sum + it.qty, 0);
+      setBadgeAnim(prevTotal === 0 ? 'pop' : 'bounce');
+      const existing = prev.find((it) => it.key === key);
+      if (existing) {
+        return prev.map((it) => (it.key === key ? { ...it, qty: it.qty + 1 } : it));
+      }
+      return [...prev, { key, kind: 'bundle', recipeIds, qty: 1 }];
+    });
+  }, []);
+
+  const updateCartItemQty = useCallback((key: string, delta: number) => {
+    setCartItems((prev) =>
+      prev
+        .map((it) => (it.key === key ? { ...it, qty: it.qty + delta } : it))
+        .filter((it) => it.qty > 0),
+    );
+  }, []);
+
+  const removeCartItem = useCallback((key: string) => {
+    setCartItems((prev) => prev.filter((it) => it.key !== key));
+  }, []);
+
+  const clearCart = useCallback(() => {
+    setCartItems([]);
+  }, []);
+
+  const closeCart = useCallback(() => {
+    setCartOpen(false);
+    requestAnimationFrame(() => basketRef.current?.focus());
+  }, []);
+
+  const handleCheckout = useCallback(() => {
+    if (cartItems.length === 0) return;
+    const code = `WF-${Math.floor(1000 + Math.random() * 9000)}`;
+    setCheckoutOrder(code);
+    setCartItems([]);
+  }, [cartItems.length]);
 
   // Section 3 card tilt / press / poke / add
   const isFinePointer = () =>
@@ -1300,7 +1456,9 @@ export default function App() {
   const handleCardAdd = (recipeId: number, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     const pkEl = cardPkRefs.current[recipeId];
-    flyPacksToCart([pkEl], basketRef.current, reducedMotion, bumpBasket, () => incrementCart(1));
+    flyPacksToCart([pkEl], basketRef.current, reducedMotion, bumpBasket, () =>
+      addSingleToCart(recipeId),
+    );
   };
 
   // Section 4 Builder handlers
@@ -1330,12 +1488,15 @@ export default function App() {
   };
 
   const handleBuy3Pack = () => {
-    const filledCount = slots.filter((s) => s !== null).length;
-    if (filledCount < 3 || buyState === 'added') return;
+    const picked = slots.filter((s): s is number => s !== null);
+    if (picked.length < 3 || buyState === 'added') return;
     engineRef.current.builderTouched = true;
+    const bundleTuple: [number, number, number] = [picked[0], picked[1], picked[2]];
 
     const sources = [slotPkRefs.current[0], slotPkRefs.current[1], slotPkRefs.current[2]];
-    flyPacksToCart(sources, basketRef.current, reducedMotion, bumpBasket, () => incrementCart(1));
+    flyPacksToCart(sources, basketRef.current, reducedMotion, bumpBasket, () =>
+      addBundleToCart(bundleTuple),
+    );
 
     window.setTimeout(() => {
       setSlots([null, null, null]);
@@ -1459,8 +1620,13 @@ export default function App() {
             id="basket"
             type="button"
             className={`nav-chip basket-chip${basketBump ? ' bump' : ''}`}
-            aria-label={`Shopping cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}
-            onClick={() => scrollToSection('shop')}
+            aria-label={`Open shopping cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}
+            aria-expanded={cartOpen}
+            aria-controls="cart-drawer"
+            onClick={() => {
+              setCheckoutOrder(null);
+              setCartOpen(true);
+            }}
             onAnimationEnd={() => setBasketBump(false)}
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1856,6 +2022,272 @@ export default function App() {
           </button>
         </section>
       </main>
+
+      {/* CART DRAWER / PAGE */}
+      <div
+        className={`cart-overlay${cartOpen ? ' open' : ''}`}
+        aria-hidden={!cartOpen}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) closeCart();
+        }}
+      >
+        <aside
+          id="cart-drawer"
+          className="cart-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cart-title"
+        >
+          <header className="cart-head">
+            <div className="cart-head-left">
+              <h2 id="cart-title" className="cart-title disp">
+                YOUR BAG
+              </h2>
+              <span className="cart-count-pill mono">
+                {cartCount} {cartCount === 1 ? 'ITEM' : 'ITEMS'}
+              </span>
+            </div>
+            <button
+              ref={cartCloseRef}
+              type="button"
+              className="cart-close"
+              aria-label="Close cart"
+              onClick={closeCart}
+            >
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
+                <path d="M4.5 4.5 13.5 13.5M13.5 4.5 4.5 13.5" />
+              </svg>
+            </button>
+          </header>
+
+          {checkoutOrder ? (
+            <div className="cart-empty cart-confirmed">
+              <div className="cart-empty-mark" aria-hidden="true">
+                <PawMarkSvg />
+              </div>
+              <span className="cart-order-tag mono">ORDER {checkoutOrder}</span>
+              <h3 className="cart-empty-title disp">WOOF! TREAT TIME</h3>
+              <p className="cart-empty-copy">
+                Your small-batch Woofle order has been reserved. Freshly baked grain-free treats are on the way.
+              </p>
+              <button
+                type="button"
+                className="cart-primary-btn"
+                onClick={() => {
+                  setCheckoutOrder(null);
+                  closeCart();
+                }}
+              >
+                Continue shopping
+              </button>
+            </div>
+          ) : cartItems.length === 0 ? (
+            <div className="cart-empty">
+              <div className="cart-empty-mark" aria-hidden="true">
+                <PawMarkSvg />
+              </div>
+              <h3 className="cart-empty-title disp">YOUR BAG IS EMPTY</h3>
+              <p className="cart-empty-copy">
+                Pick a single 150 g pouch or build a custom 3-pack to save {formatMoney(THREE_PACK_SAVINGS)}.
+              </p>
+              <div className="cart-empty-actions">
+                <button
+                  type="button"
+                  className="cart-primary-btn"
+                  onClick={() => {
+                    closeCart();
+                    scrollToSection('shop');
+                  }}
+                >
+                  Browse pouches
+                </button>
+                <button
+                  type="button"
+                  className="cart-secondary-btn"
+                  onClick={() => {
+                    closeCart();
+                    scrollToSection('range');
+                  }}
+                >
+                  Build a 3-pack
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="cart-body">
+                <div className="cart-toolbar">
+                  <span className="cart-shipping-note mono">
+                    {cartSubtotal >= 15
+                      ? 'Free treats shipping unlocked'
+                      : `Add ${formatMoney(15 - cartSubtotal)} more for free shipping`}
+                  </span>
+                  <button
+                    type="button"
+                    className="cart-clear-btn mono"
+                    onClick={clearCart}
+                  >
+                    Clear all
+                  </button>
+                </div>
+
+                <ul className="cart-list">
+                  {cartItems.map((item) => {
+                    if (item.kind === 'single') {
+                      const rec = RECIPES[item.recipeId];
+                      const pkBg = spriteBgStyle(rec.box, PACK_PAD);
+                      return (
+                        <li key={item.key} className="cart-item">
+                          <div className="cart-thumb" style={{ backgroundColor: rec.color }}>
+                            <div
+                              className="cart-thumb-pk spr"
+                              style={{
+                                backgroundSize: pkBg.backgroundSize,
+                                backgroundPosition: pkBg.backgroundPosition,
+                              }}
+                            />
+                          </div>
+
+                          <div className="cart-item-info">
+                            <div className="cart-item-top">
+                              <h3 className="cart-item-name">{rec.name}</h3>
+                              <button
+                                type="button"
+                                className="cart-item-remove"
+                                aria-label={`Remove ${rec.name}`}
+                                onClick={() => removeCartItem(item.key)}
+                              >
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                                  <path d="M4 4 12 12M12 4 4 12" />
+                                </svg>
+                              </button>
+                            </div>
+                            <p className="cart-item-meta mono">Single pouch · 150 g</p>
+
+                            <div className="cart-item-bottom">
+                              <div className="cart-qty" role="group" aria-label={`Quantity for ${rec.name}`}>
+                                <button
+                                  type="button"
+                                  className="cart-qty-btn"
+                                  aria-label={`Decrease ${rec.name} quantity`}
+                                  onClick={() => updateCartItemQty(item.key, -1)}
+                                >
+                                  −
+                                </button>
+                                <span className="cart-qty-val mono">{item.qty}</span>
+                                <button
+                                  type="button"
+                                  className="cart-qty-btn"
+                                  aria-label={`Increase ${rec.name} quantity`}
+                                  onClick={() => updateCartItemQty(item.key, 1)}
+                                >
+                                  +
+                                </button>
+                              </div>
+                              <span className="cart-item-price mono">
+                                {formatMoney(SINGLE_POUCH_PRICE * item.qty)}
+                              </span>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    }
+
+                    const bundleRecs = item.recipeIds.map((rid) => RECIPES[rid]);
+                    return (
+                      <li key={item.key} className="cart-item">
+                        <div className="cart-thumb cart-thumb--bundle">
+                          {bundleRecs.map((rec, idx) => {
+                            const pkBg = spriteBgStyle(rec.box, PACK_PAD);
+                            return (
+                              <span
+                                key={`${item.key}-${idx}`}
+                                className="cart-bundle-pk spr"
+                                style={{
+                                  backgroundSize: pkBg.backgroundSize,
+                                  backgroundPosition: pkBg.backgroundPosition,
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+
+                        <div className="cart-item-info">
+                          <div className="cart-item-top">
+                            <div>
+                              <h3 className="cart-item-name">Custom 3-Pack</h3>
+                              <span className="cart-save-pill mono">Save {formatMoney(THREE_PACK_SAVINGS)}</span>
+                            </div>
+                            <button
+                              type="button"
+                              className="cart-item-remove"
+                              aria-label="Remove Custom 3-Pack"
+                              onClick={() => removeCartItem(item.key)}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                                <path d="M4 4 12 12M12 4 4 12" />
+                              </svg>
+                            </button>
+                          </div>
+                          <p className="cart-item-meta mono">
+                            {bundleRecs.map((r) => r.name).join(' · ')}
+                          </p>
+
+                          <div className="cart-item-bottom">
+                            <div className="cart-qty" role="group" aria-label="Quantity for Custom 3-Pack">
+                              <button
+                                type="button"
+                                className="cart-qty-btn"
+                                aria-label="Decrease Custom 3-Pack quantity"
+                                onClick={() => updateCartItemQty(item.key, -1)}
+                              >
+                                −
+                              </button>
+                              <span className="cart-qty-val mono">{item.qty}</span>
+                              <button
+                                type="button"
+                                className="cart-qty-btn"
+                                aria-label="Increase Custom 3-Pack quantity"
+                                onClick={() => updateCartItemQty(item.key, 1)}
+                              >
+                                +
+                              </button>
+                            </div>
+                            <span className="cart-item-price mono">
+                              {formatMoney(THREE_PACK_PRICE * item.qty)}
+                            </span>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+
+              <footer className="cart-foot">
+                {cartSavings > 0 && (
+                  <div className="cart-summary-row cart-summary-row--save">
+                    <span className="mono">3-pack savings</span>
+                    <span className="mono">-{formatMoney(cartSavings)}</span>
+                  </div>
+                )}
+                <div className="cart-summary-row cart-summary-row--total">
+                  <span>Subtotal</span>
+                  <span className="mono">{formatMoney(cartSubtotal)}</span>
+                </div>
+                <button
+                  type="button"
+                  className="cart-primary-btn cart-checkout-btn"
+                  onClick={handleCheckout}
+                >
+                  <span>Checkout</span>
+                  <span className="mono">{formatMoney(cartSubtotal)}</span>
+                </button>
+              </footer>
+            </>
+          )}
+        </aside>
+      </div>
     </>
   );
 }
